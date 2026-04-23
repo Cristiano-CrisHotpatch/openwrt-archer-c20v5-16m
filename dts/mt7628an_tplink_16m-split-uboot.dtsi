@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+// TP-Link 16M SPI NOR flash layout with split U-Boot
+// Derived from mt7628an_tplink_8m-split-uboot.dtsi
+// Modified for 16MB flash chip (e.g. Winbond W25Q128 / Macronix MX25L12835F)
+//
+// Layout map:
+//   0x000000 - 0x030000  factory-uboot  (192 KiB)
+//   0x030000 - 0x050000  boot           (128 KiB)
+//   0x050000 - 0xFC0000  firmware     (15808 KiB)  <-- expanded vs 8MB (was 7616 KiB)
+//   0xFC0000 - 0xFD0000  config          (64 KiB)
+//   0xFD0000 - 0xFE0000  rom             (64 KiB)
+//   0xFE0000 - 0xFF0000  romfile         (64 KiB)
+//   0xFF0000 - 0x1000000 radio           (64 KiB)
+//   TOTAL:                              16384 KiB = 16 MiB
+
+#include "mt7628an.dtsi"
+
+/ {
+	chosen {
+		bootargs = "console=ttyS0,115200";
+	};
+};
+
+&spi0 {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/* First-stage bootloader (TP-Link proprietary).
+			 * Handles TFTP and HTTP recovery on power-on with reset held.
+			 * NEVER erase — no recovery possible without external programmer. */
+			partition@0 {
+				label = "factory-uboot";
+				reg = <0x000000 0x030000>;
+				read-only;
+			};
+
+			/* Second-stage bootloader.
+			 * Decompresses and launches the kernel.
+			 * Also TP-Link proprietary binary — do not erase. */
+			partition@30000 {
+				label = "boot";
+				reg = <0x030000 0x020000>;
+				read-only;
+			};
+
+			/* Main firmware region — EXPANDED for 16MB chip.
+			 * Size: 0xF70000 (15728640 bytes = ~15 MiB)
+			 * Kernel starts at this partition's base.
+			 * SquashFS rootfs follows the kernel.
+			 * JFFS2 overlay (rootfs_data) fills remaining space automatically.
+			 * With the current ~6MB firmware image, overlay will be ~9MB. */
+			partition@50000 {
+				label = "firmware";
+				reg = <0x050000 0xF70000>;
+				compatible = "tplink,firmware";
+			};
+
+			/* TP-Link NVRAM config — preserved across OEM upgrades. */
+			partition@FC0000 {
+				label = "config";
+				reg = <0xFC0000 0x010000>;
+				read-only;
+			};
+
+			/* MAC address storage.
+			 * 2.4 GHz base MAC at offset 0xf100.
+			 * 5 GHz MAC = base - 1 / LAN MAC = base / WAN MAC = base + 1 */
+			partition@FD0000 {
+				label = "rom";
+				reg = <0xFD0000 0x010000>;
+				read-only;
+			};
+
+			/* TP-Link device identity and region settings. */
+			partition@FE0000 {
+				label = "romfile";
+				reg = <0xFE0000 0x010000>;
+				read-only;
+			};
+
+			/* WiFi calibration EEPROM.
+			 * Required for MT7628 (2.4GHz) and MT7610E (5GHz).
+			 * Copy this partition to a safe backup before any flash operation. */
+			partition@FF0000 {
+				label = "radio";
+				reg = <0xFF0000 0x010000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&wmac {
+	status = "okay";
+	mediatek,mtd-eeprom = <&partition@FF0000>, <0x0>;
+};

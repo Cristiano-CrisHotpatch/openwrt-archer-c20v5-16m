@@ -1,0 +1,126 @@
+name: Build OpenWrt — Archer C20 v5 (16MB)
+
+on:
+  workflow_dispatch:  # disparo manual via botão no GitHub
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout este repositório
+        uses: actions/checkout@v4
+
+      - name: Instalar dependências de build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk \
+            gcc-multilib gettext git libncurses-dev \
+            libssl-dev python3-distutils rsync unzip \
+            zlib1g-dev file wget curl
+
+      - name: Clonar OpenWrt 25.x
+        run: |
+          git clone --depth=1 \
+            https://github.com/openwrt/openwrt.git openwrt
+
+      - name: Copiar arquivos DTS (layout 16MB)
+        run: |
+          cp dts/mt7628an_tplink_16m-split-uboot.dtsi \
+             openwrt/target/linux/ramips/dts/
+          cp dts/mt7628an_tplink_archer-c20-v5-16m.dts \
+             openwrt/target/linux/ramips/dts/
+
+      - name: Adicionar device 16MB no mt76x8.mk
+        run: |
+          # Localiza a linha do target original e injeta o novo logo após
+          cd openwrt
+          MARKER="TARGET_DEVICES += tplink_archer-c20-v5$"
+          NEW_BLOCK='
+          define Device\/tplink_archer-c20-v5-16m
+            $(Device\/tplink-safeloader)
+            DEVICE_VENDOR := TP-Link
+            DEVICE_MODEL := Archer C20
+            DEVICE_VARIANT := v5 (16MB flash mod)
+            DEVICE_PACKAGES := kmod-mt76x0e mwan3 nodogsplash tailscale
+            IMAGE_SIZE := 15808k
+            TPLINK_BOARD_ID := ARCHER-C20-V5
+            SUPPORTED_DEVICES += tplink,archer-c20-v5-16m
+          endef
+          TARGET_DEVICES += tplink_archer-c20-v5-16m'
+
+          # Usa python para inserção segura
+          python3 - <<'EOF'
+          import re
+
+          path = 'target/linux/ramips/image/mt76x8.mk'
+          content = open(path).read()
+
+          block = """
+define Device/tplink_archer-c20-v5-16m
+  $(Device/tplink-safeloader)
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := Archer C20
+  DEVICE_VARIANT := v5 (16MB flash mod)
+  DEVICE_PACKAGES := kmod-mt76x0e mwan3 nodogsplash tailscale
+  IMAGE_SIZE := 15808k
+  TPLINK_BOARD_ID := ARCHER-C20-V5
+  SUPPORTED_DEVICES += tplink,archer-c20-v5-16m
+endef
+TARGET_DEVICES += tplink_archer-c20-v5-16m
+"""
+          # Insere após a linha do device original
+          marker = 'TARGET_DEVICES += tplink_archer-c20-v5\n'
+          if marker not in content:
+              raise Exception(f'Marker not found: {marker!r}')
+          if 'tplink_archer-c20-v5-16m' in content:
+              print('Device 16m ja existe no mk, pulando insercao.')
+          else:
+              content = content.replace(marker, marker + block)
+              open(path, 'w').write(content)
+              print('Device 16m inserido com sucesso.')
+          EOF
+
+      - name: Atualizar feeds
+        run: |
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configurar build (apenas target C20v5 16MB)
+        run: |
+          cd openwrt
+          cat > .config <<'EOF'
+          CONFIG_TARGET_ramips=y
+          CONFIG_TARGET_ramips_mt76x8=y
+          CONFIG_TARGET_ramips_mt76x8_DEVICE_tplink_archer-c20-v5-16m=y
+          CONFIG_PACKAGE_kmod-mt76x0e=y
+          CONFIG_PACKAGE_mwan3=y
+          CONFIG_PACKAGE_nodogsplash=y
+          CONFIG_PACKAGE_tailscale=y
+          CONFIG_PACKAGE_luci=y
+          EOF
+          make defconfig
+
+      - name: Compilar (toolchain + firmware)
+        run: |
+          cd openwrt
+          make -j$(nproc) V=s 2>&1 | tee /tmp/build.log || \
+          (echo "Build falhou, log tail:" && tail -50 /tmp/build.log && exit 1)
+
+      - name: Upload firmware como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-archer-c20v5-16m
+          retention-days: 30
+          path: |
+            openwrt/bin/targets/ramips/mt76x8/*archer-c20-v5-16m*.bin
+            openwrt/bin/targets/ramips/mt76x8/sha256sums
+
+      - name: Mostrar arquivos gerados
+        run: |
+          echo "=== Firmwares gerados ==="
+          ls -lh openwrt/bin/targets/ramips/mt76x8/*archer-c20-v5-16m*.bin || \
+            echo "Nenhum arquivo encontrado — verifique o log de build."
